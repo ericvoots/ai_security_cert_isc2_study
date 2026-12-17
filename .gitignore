@@ -3,3 +3,6 @@ results.json
 
 # Working drafts used while writing new questions (see README "Adding questions")
 _drafts/
+
+# Python's compiled-file cache, created automatically when a script is imported
+__pycache__/

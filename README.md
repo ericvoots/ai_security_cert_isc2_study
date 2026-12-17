@@ -58,8 +58,8 @@ ISO/IEC 42001 is paid, so its references give only the clause number and the ISO
 | `url` | Link (empty for print books) |
 | `access` | `free`, `paid` or `free registration` |
 | `isc2_listed` | `yes` if it is on ISC2's suggested reference list for the pilot exam |
-| `domains` | Domains whose questions cite it (computed) |
-| `times_cited` | Number of questions citing it (computed) |
+| `domains` | Domains whose questions cite it (filled in by `tools/build_sources.py`) |
+| `times_cited` | Number of questions citing it (filled in by `tools/build_sources.py`) |
 | `notes` | Version notes, alternate download links, renamed entries |
 
 ## Files
@@ -68,7 +68,7 @@ ISO/IEC 42001 is paid, so its references give only the clause number and the ISO
 - `sources.csv`: every cited source, plus ISC2's suggested references (see [Sources](#sources))
 - `index.html`: the quiz page, which loads `questions.json`
 - `results.template.json`: an empty progress file (see [Tracking your progress](#tracking-your-progress))
-- `tools/validate.py` and `tools/build_sources.py`: checks for the bank and `sources.csv` (see [Adding questions](#adding-questions))
+- `tools/validate.py` and `tools/build_sources.py`: Python scripts for editors of the bank that check `questions.json` and keep `sources.csv` up to date. The quiz page doesn't use them. See [Maintenance scripts](#maintenance-scripts-tools)
 - `.gitignore`: keeps your personal `results.json` and working drafts out of the repo
 
 ## Running it
@@ -203,25 +203,69 @@ To add a domain, fill in its `questions` array. The page picks it up automatical
 1. Append the question to its domain's `questions` array, using the next unused `number`. Never renumber or reuse an ID, because saved progress refers to questions by `<domain>-<number>`.
 2. Cite sources whose `title` already appears in `sources.csv`. For a new source, add a row first: fill in every column except `domains` and `times_cited`.
 3. Keep the text plain ASCII (straight quotes, `-` rather than dashes), as in the rest of the file.
-4. Run the checks from the repo root:
+4. Run the two maintenance scripts (described below) from the repo root, and fix anything they report:
 
 ```
-python -I tools/validate.py          # format, answers, references, balance, near-duplicates
-python -I tools/build_sources.py     # recompute domains/times_cited in sources.csv
+python -I tools/validate.py          # proofread questions.json
+python -I tools/build_sources.py     # recount domains/times_cited in sources.csv
 ```
 
-`validate.py` exits with an error if:
+## Maintenance scripts (`tools/`)
 
-- a question breaks the format above
-- `answer` doesn't match an option
-- a reference title is missing from `sources.csv`
+The website doesn't need these. It is only `index.html` reading `questions.json`, and someone taking a quiz needs nothing installed. The scripts are for whoever edits the questions. They catch mistakes the page would show without complaint, such as an answer that isn't one of the options.
+
+**Requirements:** Python 3 (tested with 3.12), using only the standard library, so there is nothing to `pip install`. Run them from the repo root. The `-I` flag (isolated mode) is a precaution, not a requirement.
+
+Each script explains itself in full at the top of the file, and `--help` prints the same text: every input, output, option and rule.
+
+### `tools/validate.py`: proofread the question bank
+
+It reads every question and lists what is broken (**errors**) or worth a second look (**warnings**). It never changes any file.
+
+Errors (the run fails):
+
+- a question is missing a field, has an extra one, or has a value outside the allowed set (for example, a `difficulty` other than easy, medium or hard)
+- `answer` doesn't exactly match one of the `options`
+- a multiple-choice question doesn't have four different options, or uses "all of the above" style options; a true/false question's options aren't exactly `["True", "False"]`
 - the text isn't plain ASCII
+- a reference is missing a field, or its `title` has no row in `sources.csv`
+- two questions in a domain share a `number`
 
-It warns about:
+Warnings:
 
-- likely near-duplicate questions
-- a correct answer that is much longer than the distractors
-- correct-answer positions outside 20-30% per letter
-- the correct answer being the longest option more than 35% of the time
+- two questions read alike (likely near-duplicates)
+- the correct answer is much longer than the other options, which gives it away
+- across a domain, the correct answer sits in one letter position more than 30% or less than 20% of the time, or is the longest option more than 35% of the time, or true/false answers are outside 40-60% True
+- an explanation under 120 characters, a page value that doesn't look like a page number, a reference URL that differs from its `sources.csv` row, or numbers that don't run 1..N in order
 
-Add `--check-urls` to also request every source URL. Some publishers (ISO, EUR-Lex, HHS) block scripted requests, so a 403 or 202 from them is expected.
+| Option | What it does |
+|---|---|
+| *(none)* | Check `questions.json` |
+| `--check-urls` | Also visit every URL in `sources.csv` and list any that don't load. ISO, EUR-Lex and HHS block scripts, and atlas.mitre.org answers scripts with 404, so check those by hand in a browser. |
+| `--new-from N` | Also run the balance checks on just the questions numbered N and up in each domain |
+| `--no-dups` | Skip the near-duplicate scan, the slowest check |
+| `--bank`, `--sources` | Use different files than `questions.json` and `sources.csv` |
+| `--draft FILE --domain N` | Draft mode: check a separate file of new questions (no `number` yet) before adding them, including near-duplicates against the bank. This is how questions 51-250 were written. |
+| `--extra-sources`, `--outline`, `--targets`, `--final` | Draft-mode extras: CSVs of new sources, the exam-outline sub-topics each draft must name, the planned question counts, and treating any shortfall as an error. The default outline and targets files live in `_drafts/`, which isn't in the repo; without them, those checks are skipped. |
+
+**Output:** a summary line (question counts by domain, type and difficulty), then one line per `warning:` and `ERROR:` (each starting with the question ID, such as `3-47`), then `N errors, M warnings`. It exits with status 1 if there are any errors, and 0 otherwise, so it can gate a commit hook or CI job.
+
+### `tools/build_sources.py`: keep `sources.csv` in step
+
+`sources.csv` has one row per source, linked to questions by exact `title`. Its `domains` and `times_cited` columns are counts taken from `questions.json`, and they go out of date whenever questions change. This script recounts them and rewrites the file. Only those two columns change, and the row order is kept.
+
+It also reports, as errors:
+
+- a title cited in `questions.json` with no row
+- an empty required column
+- a `source_type` or `access` value that isn't in the allowed list
+- `isc2_listed` other than yes or no
+- a bad URL
+- a duplicate title or `source_id`
+
+When there are errors it doesn't write the file. As a `note:`, it lists rows no question cites that aren't on ISC2's list, which are usually leftovers you can delete.
+
+| Command | What it does |
+|---|---|
+| `python -I tools/build_sources.py` | Recount, then rewrite `sources.csv` (UTF-8 with BOM, LF line endings) |
+| `python -I tools/build_sources.py --check` | Report only. Exits 1 if there are errors or any count is out of date, so it can gate a commit. |
